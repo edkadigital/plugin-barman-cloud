@@ -20,6 +20,7 @@ SPDX-License-Identifier: Apache-2.0
 package config
 
 import (
+	"cmp"
 	"strings"
 
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
@@ -71,6 +72,10 @@ type PluginConfiguration struct {
 	BarmanObjectName string
 	ServerName       string
 
+	// SidecarImage overrides the default sidecar image. It is the first set
+	// of: spec.plugins[], the recovery source, the replica source.
+	SidecarImage string
+
 	RecoveryBarmanObjectName string
 	RecoveryServerName       string
 
@@ -100,6 +105,13 @@ func (config *PluginConfiguration) GetReplicaSourceBarmanObjectKey() types.Names
 		Namespace: config.Cluster.Namespace,
 		Name:      config.ReplicaSourceBarmanObjectName,
 	}
+}
+
+// HasAnyBarmanObjectStore reports whether any barman object store is configured.
+func (config *PluginConfiguration) HasAnyBarmanObjectStore() bool {
+	return len(config.BarmanObjectName) > 0 ||
+		len(config.RecoveryBarmanObjectName) > 0 ||
+		len(config.ReplicaSourceBarmanObjectName) > 0
 }
 
 // GetReferredBarmanObjectsKey gets the list of barman objects referred by this
@@ -179,6 +191,11 @@ func NewFromCluster(cluster *cnpgv1.Cluster) *PluginConfiguration {
 		// used for the backup/archive
 		BarmanObjectName: helper.Parameters["barmanObjectName"],
 		ServerName:       serverName,
+		SidecarImage: cmp.Or(
+			helper.Parameters["sidecarImage"],
+			getRecoveryParameters(cluster)["sidecarImage"],
+			getReplicaSourceParameters(cluster)["sidecarImage"],
+		),
 		// used for restore and wal_restore during backup recovery
 		RecoveryServerName:       recoveryServerName,
 		RecoveryBarmanObjectName: recoveryBarmanObjectName,
@@ -263,7 +280,7 @@ func getReplicaSourcePlugin(cluster *cnpgv1.Cluster) *cnpgv1.PluginConfiguration
 func (config *PluginConfiguration) Validate() error {
 	err := NewConfigurationError()
 
-	if len(config.BarmanObjectName) == 0 && len(config.RecoveryBarmanObjectName) == 0 {
+	if !config.HasAnyBarmanObjectStore() {
 		return err.WithMessage("no reference to barmanObjectName have been included")
 	}
 

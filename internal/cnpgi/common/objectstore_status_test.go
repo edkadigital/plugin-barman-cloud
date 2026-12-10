@@ -36,9 +36,7 @@ func TestSetWALSubmissionTimes(t *testing.T) {
 	t.Parallel()
 
 	scheme := runtime.NewScheme()
-	if err := barmancloudv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add scheme: %v", err)
-	}
+	barmancloudv1.AddKnownTypes(scheme)
 
 	firstRecoverabilityPoint := metav1.NewTime(time.Date(2026, 3, 30, 0, 0, 0, 0, time.UTC))
 	objectStore := &barmancloudv1.ObjectStore{

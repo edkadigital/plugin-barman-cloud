@@ -1,0 +1,37 @@
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: object-store
+spec:
+  retentionPolicy: "1m"
+  instanceSidecarConfiguration:
+    logLevel: "debug"
+    retentionPolicyIntervalSeconds: 1800
+    resources:
+      requests:
+        memory: "64Mi"
+        cpu: "250m"
+      limits:
+        memory: "512Mi"
+        cpu: "500m"
+  configuration:
+    endpointCA:
+      name: object-store-tls
+      key: tls.crt
+    destinationPath: s3://backups/
+    endpointURL: https://object-store:9000
+    s3Credentials:
+      accessKeyId:
+        name: object-store
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: object-store
+        key: ACCESS_SECRET_KEY
+    wal:
+      compression: gzip
+      maxParallel: 8
+    data:
+      additionalCommandArgs:
+        - "--min-chunk-size=5MB"
+        - "--read-timeout=60"
+        - "-vv"

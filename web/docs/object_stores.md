@@ -131,8 +131,17 @@ overhead.
 
 ### S3-Compatible Storage Providers
 
-You can use S3-compatible services like **MinIO**, **Linode (Akamai) Object Storage**,
+You can use S3-compatible services like **RustFS**, **Linode (Akamai) Object Storage**,
 or **DigitalOcean Spaces** by specifying a custom `endpointURL`.
+
+:::warning
+Barman Cloud uses the Boto3 SDK and takes AWS S3 as its reference
+implementation. Issues you can reproduce on AWS S3 are treated as Barman Cloud
+defects. Issues that happen only on a third-party object store are API
+incompatibilities, and you must resolve them with your storage vendor. See the
+[Barman Cloud documentation](https://docs.pgbarman.org/release/latest/) for
+known workarounds.
+:::
 
 Example with Linode (Akamai) Object Storage (`us-east1`):
 
@@ -194,9 +203,71 @@ spec:
   [...]
 ```
 
+### Server-Side Encryption with Customer Keys (SSE-C)
+
+Some S3-compatible providers, most notably **Hetzner Object Storage**, do
+not offer bucket-managed server-side encryption (SSE-S3 / SSE-KMS) and instead
+only support **Server-Side Encryption with Customer-provided keys (SSE-C)**.
+With SSE-C the encryption key never leaves your control: it is supplied with
+every request, and the provider uses it to encrypt and decrypt objects without
+storing it.
+
+To enable SSE-C, set the `sseCustomerKey` field in the `s3Credentials` block to
+a secret reference holding a **base64-encoded 256-bit (32-byte) AES key**.
+
+Generate the key and store it in a Kubernetes secret:
+
+```sh
+# Generate a random 256-bit key, base64-encoded
+openssl rand 32 | base64 > encryption.key
+
+kubectl create secret generic aws-sse-c \
+  --from-file=key=encryption.key
+```
+
+:::warning
+Keep this key safe and backed up **outside** the object store. If you lose
+it, your backups and WAL files become permanently unrecoverable. The
+provider cannot decrypt them for you.
+:::
+
+Reference it in your `ObjectStore` definition:
+
+```yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: hetzner-store
+spec:
+  configuration:
+    destinationPath: "s3://BUCKET_NAME/path/to/folder"
+    endpointURL: "https://fsn1.your-objectstorage.com"
+    s3Credentials:
+      accessKeyId:
+        name: aws-creds
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: aws-creds
+        key: ACCESS_SECRET_KEY
+      sseCustomerKey:
+        name: aws-sse-c
+        key: key
+  [...]
+```
+
+The same key is applied to **every** operation (base backups, WAL archiving,
+WAL restore, and data restore). It must remain unchanged and available for
+the whole lifetime of the backups it protects. To use a new key, use a new
+`destinationPath` or `serverName`.
+
+`sseCustomerKey` can be combined with any authentication method, including
+`inheritFromIAMRole`. It cannot be combined with the bucket-managed
+`encryption` setting (SSE-S3 / SSE-KMS) of the `data` and `wal` sections. An
+`ObjectStore` that sets both is rejected when it is created or updated.
+
 ### Using Object Storage with a Private CA
 
-For object storage services (e.g., MinIO) that use HTTPS with certificates
+For object storage services (e.g., RustFS) that use HTTPS with certificates
 signed by a private CA, set the `endpointCA` field in the `ObjectStore`
 definition. Unless you already have it, create a Kubernetes `Secret` with the
 CA bundle:
@@ -211,7 +282,7 @@ Then reference it:
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:
-  name: minio-store
+  name: s3-store
 spec:
   configuration:
     endpointURL: <myEndpointURL>
@@ -427,71 +498,54 @@ write permissions to the bucket.
 ---
 
 
-## MinIO Object Store
+## RustFS Object Store
 
-In order to use the Tenant resource you first need to deploy the
-[MinIO operator](https://docs.min.io/community/minio-object-store/operations/deployments/installation.html).
-For the latest documentation of MinIO, please refer to the
-[MinIO official documentation](https://docs.min.io/community/minio-object-store/).
+[RustFS](https://rustfs.com/) is an open source, S3-compatible object store
+that can run inside your Kubernetes cluster. See the
+[RustFS documentation](https://docs.rustfs.com/) for deployment options; a
+minimal `Deployment` with a `PersistentVolumeClaim` and a `Service` exposing
+port 9000 is enough for testing purposes. RustFS serves plain HTTP unless it
+finds a certificate and key under the directory pointed to by
+`RUSTFS_TLS_PATH`, in which case it serves HTTPS and you must reference the
+CA through `endpointCA` (see
+[Using Object Storage with a Private CA](#using-object-storage-with-a-private-ca)).
 
-MinIO Object Store's API is compatible with S3, and the default configuration of the Tenant
-will create these services:
-- `<tenant>-console` on port 9090 (with autocert) or 9443 (without autocert)
-- `<tenant>-hl` on port 9000
-Where `<tenant>` is the `metadata.name` you assigned to your Tenant resource.
-
-:::note
-The `<tenant>-console` service will only be available if you have enabled the
-[MinIO Console](https://docs.min.io/community/minio-object-store/administration/minio-console.html).
-
-For example, the following Tenant:
-```yml
-apiVersion: minio.min.io/v2
-kind: Tenant
-metadata:
-  name: cnpg-backups
-spec:
-  [...]
-```
-would have services called `cnpg-backups-console` and `cnpg-backups-hl` respectively.
-
-The `console` service is for managing the tenant, while the `hl` service exposes the S3
-compatible API. If your tenant is configured with `requestAutoCert` you will communicate
-to these services over HTTPS, if not you will use HTTP.
-
-For authentication you can use your username and password, or create an access key.
-Whichever method you choose, it has to be stored as a secret.
+RustFS reads its root credentials from the `RUSTFS_ACCESS_KEY` and
+`RUSTFS_SECRET_KEY` environment variables. Store the same values in a
+`Secret` for the plugin:
 
 ```sh
-kubectl create secret generic minio-creds \
-  --from-literal=MINIO_ACCESS_KEY=<minio access key or username> \
-  --from-literal=MINIO_SECRET_KEY=<minio secret key or password>
+kubectl create secret generic s3-creds \
+  --from-literal=ACCESS_KEY_ID=<rustfs access key> \
+  --from-literal=ACCESS_SECRET_KEY=<rustfs secret key>
 ```
 
-Finally, create the Barman ObjectStore:
+Finally, create the Barman `ObjectStore`, pointing `endpointURL` at the
+RustFS `Service`:
 
 ```yaml
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:
-  name: minio-store
+  name: s3-store
 spec:
   configuration:
     destinationPath: s3://BUCKET_NAME/
-    endpointURL: http://<tenant>-hl:9000
+    endpointURL: http://<rustfs-service>:9000
     s3Credentials:
       accessKeyId:
-        name: minio-creds
-        key: MINIO_ACCESS_KEY
+        name: s3-creds
+        key: ACCESS_KEY_ID
       secretAccessKey:
-        name: minio-creds
-        key: MINIO_SECRET_KEY
+        name: s3-creds
+        key: ACCESS_SECRET_KEY
   [...]
 ```
+
+The bucket is created on first use if it does not exist.
 
 :::important
 Verify on `s3://BUCKET_NAME/` the presence of archived WAL files before
 proceeding with a backup.
 :::
-
 ---

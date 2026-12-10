@@ -228,6 +228,38 @@ When a backup fails, follow these steps in order:
      - Typos in configuration parameters
      - Missing required environment variables in secrets
 
+3. **"cannot proceed with the backup as the cluster has no backup section"
+   errors**
+
+   **Cause:** The `Backup` or `ScheduledBackup` resource does not set
+   `method: plugin`. The `method` field defaults to `barmanObjectStore`, the
+   in-tree method, which requires a `.spec.backup` section in the `Cluster`.
+   A `Cluster` that uses the plugin usually has no such section (see
+   [Migrating from Built-in CloudNativePG Backup](migration.md)), so the
+   backup fails before the plugin is called. The backup never starts. The
+   message shows in the `Backup` status and events, see
+   `kubectl describe backup <name>`.
+
+   **Solution:** Set the method and the plugin name in the `Backup` or
+   `ScheduledBackup`, as shown in
+   [Performing a base backup](usage.md#performing-a-base-backup):
+
+   ```yaml
+   spec:
+     method: plugin
+     pluginConfiguration:
+       name: barman-cloud.cloudnative-pg.io
+   ```
+
+   The same applies to on-demand backups started with the `cnpg` plugin for
+   `kubectl`:
+
+   ```sh
+   kubectl cnpg backup -n <namespace> <cluster-name> \
+     --method=plugin \
+     --plugin-name=barman-cloud.cloudnative-pg.io
+   ```
+
 #### Backup performance issues
 
 **Symptoms:**
@@ -485,14 +517,10 @@ If problems persist:
 
 ### Plugin Limitations
 
-1. **Installation method**: Currently only supports manifest and Kustomize
-   installation ([#351](https://github.com/cloudnative-pg/plugin-barman-cloud/issues/351) -
-   Helm chart requested)
-
-2. **Sidecar resource sharing**: The plugin sidecar container shares pod
+1. **Sidecar resource sharing**: The plugin sidecar container shares pod
    resources with PostgreSQL
 
-3. **Plugin restart behavior**: Restarting the sidecar container requires
+2. **Plugin restart behavior**: Restarting the sidecar container requires
    restarting the entire PostgreSQL pod
 
 ## Recap of General Debugging Steps
@@ -588,4 +616,3 @@ kubectl get secret -n <namespace> <secret-name> -o jsonpath='{.data}' | jq 'keys
 * **"NoSuchBucket"** — Verify the bucket exists and the endpoint URL is correct.
 * **"Connection timeout"** — Check network connectivity and firewall rules.
 * **"SSL certificate problem"** — For self-signed certificates, verify the CA bundle configuration.
-
